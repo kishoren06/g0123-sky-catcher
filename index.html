@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Sky Catcher — G0123</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div class="app">
+  <header class="hud">
+    <div class="hud-left">
+      <span class="gid">G0123</span>
+      <h1>Sky Catcher</h1>
+      <span class="genre">Arcade · Medium</span>
+    </div>
+    <div class="stats">
+      <div class="stat"><span class="label">Score</span><span id="score" class="value">0</span></div>
+      <div class="stat"><span class="label">Wave</span><span id="wave" class="value">1 / 3</span></div>
+      <div class="stat"><span class="label">Lives</span><span id="lives" class="value">♥♥♥</span></div>
+    </div>
+  </header>
+
+  <div class="stage-wrap">
+    <canvas id="stage" aria-label="Sky Catcher play field"></canvas>
+    <div id="overlay" class="overlay">
+      <div class="panel">
+        <h2 id="overlay-title">Sky Catcher</h2>
+        <p id="overlay-body">
+          Catch the glowing ore and cores. Let the rocks and bombs fall past you.<br />
+          Move with the mouse, touch, or <kbd>←</kbd> <kbd>→</kbd>.
+        </p>
+        <button id="overlay-btn" type="button">Start catching</button>
+      </div>
+    </div>
+  </div>
+
+  <footer class="help">
+    <span><b>Ore</b> +10 · <b>Core</b> +25 · <b>Rock / Bomb</b> −1 life</span>
+    <span>Chain catches for a score multiplier.</span>
+  </footer>
+</div>
+<script src="game.js"></script>
+</body>
+</html>

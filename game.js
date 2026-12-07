@@ -10,6 +10,7 @@ const el = {
   score: document.getElementById('score'),
   wave: document.getElementById('wave'),
   lives: document.getElementById('lives'),
+  best: document.getElementById('best'),
   overlay: document.getElementById('overlay'),
   oTitle: document.getElementById('overlay-title'),
   oBody: document.getElementById('overlay-body'),
@@ -20,15 +21,18 @@ let W = 960;
 let H = 620;
 
 const WAVES = [
-  { length: 22, spawn: 0.66, speed: 130, table: [['gem', 0.70], ['core', 0.10], ['rock', 0.20]] },
-  { length: 24, spawn: 0.56, speed: 175, table: [['gem', 0.56], ['core', 0.10], ['rock', 0.22], ['bomb', 0.12]] },
-  { length: 26, spawn: 0.46, speed: 220, table: [['gem', 0.48], ['core', 0.10], ['rock', 0.24], ['bomb', 0.18]] },
+  { length: 22, spawn: 0.66, speed: 130, table: [['gem', 0.62], ['core', 0.10], ['shield', 0.06], ['rock', 0.22]] },
+  { length: 24, spawn: 0.56, speed: 175, table: [['gem', 0.52], ['core', 0.10], ['shield', 0.05], ['rock', 0.21], ['bomb', 0.12]] },
+  { length: 26, spawn: 0.46, speed: 220, table: [['gem', 0.46], ['core', 0.10], ['shield', 0.05], ['rock', 0.23], ['bomb', 0.16]] },
+  { length: 26, spawn: 0.40, speed: 252, table: [['gem', 0.42], ['core', 0.10], ['shield', 0.05], ['rock', 0.24], ['bomb', 0.19]] },
+  { length: 28, spawn: 0.34, speed: 288, table: [['gem', 0.38], ['core', 0.11], ['shield', 0.05], ['rock', 0.24], ['bomb', 0.22]] },
 ];
 
 const game = {
   mode: 'ready', // ready | playing | break | won | lost
   score: 0,
   lives: 3,
+  shield: 0,
   waveIndex: 0,
   combo: 0,
   waveElapsed: 0,
@@ -43,6 +47,68 @@ const game = {
   pointer: null,
   time: 0,
 };
+
+/* ------------------------------------------------ persisted progression */
+
+const STORE_KEY = 'gamehub:g0123:v2';
+const prefs = (() => {
+  try {
+    return Object.assign({ best: 0, muted: false, plays: 0 }, JSON.parse(localStorage.getItem(STORE_KEY)) || {});
+  } catch (e) {
+    return { best: 0, muted: false, plays: 0 };
+  }
+})();
+
+function savePrefs() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(prefs)); } catch (e) { /* storage blocked */ }
+}
+
+function commitScore(score) {
+  prefs.plays += 1;
+  const record = score > prefs.best;
+  if (record) prefs.best = score;
+  savePrefs();
+  return record;
+}
+
+function ratingHtml(score) {
+  const stars = score >= 1400 ? 3 : score >= 800 ? 2 : 1;
+  const label = stars === 3 ? 'Master catcher' : stars === 2 ? 'Steady hand' : 'Getting there';
+  return '<span class="rating">' + '★'.repeat(stars) + '☆'.repeat(3 - stars) + ' · ' + label + '</span><br />';
+}
+
+let audio = null;
+function tone(freq, dur, type, gain) {
+  if (prefs.muted) return;
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === 'suspended') audio.resume();
+    const t = audio.currentTime;
+    const osc = audio.createOscillator();
+    const amp = audio.createGain();
+    osc.type = type || 'triangle';
+    osc.frequency.setValueAtTime(freq, t);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(50, freq * 0.7), t + dur);
+    amp.gain.setValueAtTime(0.0001, t);
+    amp.gain.exponentialRampToValueAtTime(gain || 0.06, t + 0.012);
+    amp.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(amp).connect(audio.destination);
+    osc.start(t);
+    osc.stop(t + dur + 0.03);
+  } catch (e) { /* audio unavailable */ }
+}
+
+const sfx = {
+  gem: () => tone(720, 0.09, 'triangle', 0.05),
+  core: () => { tone(920, 0.12, 'sine', 0.07); setTimeout(() => tone(1240, 0.1, 'sine', 0.05), 60); },
+  shield: () => tone(520, 0.18, 'sine', 0.06),
+  hit: () => tone(150, 0.3, 'sawtooth', 0.07),
+  wave: () => [523, 659, 784].forEach((f, i) => setTimeout(() => tone(f, 0.16, 'triangle', 0.05), i * 90)),
+  win: () => [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, 0.22, 'sine', 0.06), i * 110)),
+  lose: () => [330, 262, 196].forEach((f, i) => setTimeout(() => tone(f, 0.3, 'sawtooth', 0.06), i * 140)),
+};
+
+let paused = false;
 
 function basketTop() {
   return H - 72;
@@ -72,6 +138,7 @@ function syncHud() {
   el.score.textContent = String(game.score);
   el.wave.textContent = Math.min(game.waveIndex + 1, WAVES.length) + ' / ' + WAVES.length;
   el.lives.textContent = game.lives > 0 ? '♥'.repeat(game.lives) : '—';
+  if (el.best) el.best.textContent = String(prefs.best);
 }
 
 function showOverlay(title, body, button) {
@@ -91,6 +158,8 @@ function resetGame() {
   game.lives = 3;
   game.waveIndex = 0;
   game.combo = 0;
+  game.shield = 0;
+  game.caught = 0;
   game.waveElapsed = 0;
   game.spawnClock = 0;
   game.items.length = 0;
@@ -127,7 +196,7 @@ function pickType(table) {
 function spawnItem() {
   const wave = WAVES[game.waveIndex];
   const type = pickType(wave.table);
-  const radius = type === 'core' ? 14 : type === 'gem' ? 12 : 15;
+  const radius = type === 'core' ? 14 : type === 'gem' ? 12 : type === 'shield' ? 13 : 15;
   const margin = radius + 18;
   game.items.push({
     type,
@@ -166,14 +235,22 @@ function loseLife() {
   game.shake = 14;
   game.flash = 0.5;
   syncHud();
-  if (game.lives <= 0) {
-    game.mode = 'lost';
-    showOverlay(
-      'The sky wins',
-      'Final score <b>' + game.score + '</b>.<br />You caught ' + game.caught + ' pieces of ore before the field took you down.',
-      'Try again'
-    );
+  if (game.lives > 0) {
+    sfx.hit();
+    return;
   }
+  const record = commitScore(game.score);
+  sfx.lose();
+  game.mode = 'lost';
+  showOverlay(
+    'The sky wins',
+    ratingHtml(game.score) +
+      'Final score <b>' + game.score + '</b> · wave <b>' + Math.min(game.waveIndex + 1, WAVES.length) +
+      '</b> of ' + WAVES.length + '.<br />' +
+      (record ? 'New personal best!' : 'Personal best <b>' + prefs.best + '</b>.') +
+      '<br />You caught ' + (game.caught || 0) + ' pieces of ore before the field took you down.',
+    'Try again'
+  );
 }
 
 /* --------------------------------------------------------------- update */
@@ -234,6 +311,20 @@ function update(dt) {
         const mult = 1 + Math.min(4, Math.floor(game.combo / 5));
         game.score += base * mult;
         burst(it.x, top + 6, it.type === 'core' ? '#ffd166' : '#7fd2ff', 12, 190);
+        sfx[it.type === 'core' ? 'core' : 'gem']();
+        syncHud();
+      } else if (it.type === 'shield') {
+        game.score += 15;
+        game.shield = 1;
+        burst(it.x, top + 6, '#9ef7d2', 16, 210);
+        sfx.shield();
+        syncHud();
+      } else if (game.shield > 0) {
+        game.shield = 0;
+        game.combo = Math.max(0, game.combo - 2);
+        burst(it.x, top + 6, '#9ef7d2', 22, 280);
+        game.shake = 8;
+        sfx.shield();
         syncHud();
       } else {
         burst(it.x, top + 6, '#ff6b6b', 18, 250);
@@ -252,17 +343,30 @@ function update(dt) {
   // Wave completion
   if (game.waveElapsed >= wave.length) {
     if (game.waveIndex >= WAVES.length - 1) {
+      game.score += 120;
+      const record = commitScore(game.score);
       game.mode = 'won';
+      sfx.win();
       showOverlay(
         'All waves cleared',
-        'Final score <b>' + game.score + '</b> · lives left <b>' + game.lives + '</b>.<br />The ore field is secure.',
+        ratingHtml(game.score) + 'Final score <b>' + game.score + '</b> · lives left <b>' + game.lives + '</b>.<br />' +
+          (record ? 'New personal best!' : 'Personal best <b>' + prefs.best + '</b>.') +
+          '<br />The ore field is secure.',
         'Play again'
       );
     } else {
+      const bonus = 60 * (game.waveIndex + 1);
+      game.score += bonus;
       game.mode = 'break';
+      sfx.wave();
       showOverlay(
         'Wave ' + (game.waveIndex + 1) + ' cleared',
-        'Score <b>' + game.score + '</b> · lives <b>' + game.lives + '</b>.<br />The next wave falls faster — bombs start dropping.',
+        'Wave bonus <b>+' + bonus + '</b> · score <b>' + game.score + '</b> · lives <b>' + game.lives + '</b>.<br />' +
+          (game.waveIndex === 0
+            ? 'Bombs start dropping next wave — shields also enter the field.'
+            : game.waveIndex === 1
+              ? 'Catch a shield hex to absorb one hit. Combo multipliers stack to ×5.'
+              : 'The field gets faster and denser from here. Keep the combo alive.'),
         'Start wave ' + (game.waveIndex + 2)
       );
     }
@@ -487,6 +591,27 @@ function draw() {
     ctx.fillRect(0, 0, W * p, 3);
   }
 
+  // Shield badge
+  if (game.shield > 0) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(158, 247, 210, 0.9)';
+    ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('SHIELD READY', 16, H - 108);
+    ctx.strokeStyle = 'rgba(158, 247, 210, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 - Math.PI / 2;
+      const px = 118 + Math.cos(a) * 10;
+      const py = H - 112 + Math.sin(a) * 10;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // Combo
   if (game.combo >= 5) {
     const mult = 1 + Math.min(4, Math.floor(game.combo / 5));
@@ -503,8 +628,9 @@ let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  update(dt);
+  if (!paused) update(dt);
   draw();
+  if (paused) drawPausedFrame();
   requestAnimationFrame(frame);
 }
 
@@ -538,7 +664,6 @@ el.oBtn.addEventListener('click', () => {
 });
 
 window.addEventListener('resize', resize);
-
 resize();
 game.caught = 0;
 syncHud();

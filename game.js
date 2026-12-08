@@ -48,6 +48,16 @@ const game = {
   keys: new Set(),
   pointer: null,
   time: 0,
+  slowTimer: 0,
+  multTimer: 0,
+  magnetTimer: 0,
+  boss: null,
+  endless: false,
+  endlessWave: 0,
+  speedScale: 1,
+  daily: false,
+  dailySeed: 0,
+  runDamage: 0,
 };
 
 /* ------------------------------------------------ persisted progression */
@@ -60,6 +70,11 @@ const prefs = (() => {
     return { best: 0, muted: false, plays: 0 };
   }
 })();
+
+prefs.stars = prefs.stars || {};
+prefs.ach = prefs.ach || {};
+prefs.endlessBest = prefs.endlessBest || 0;
+prefs.dailyBest = prefs.dailyBest || 0;
 
 function savePrefs() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(prefs)); } catch (e) { /* storage blocked */ }
@@ -108,6 +123,11 @@ const sfx = {
   wave: () => [523, 659, 784].forEach((f, i) => setTimeout(() => tone(f, 0.16, 'triangle', 0.05), i * 90)),
   win: () => [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, 0.22, 'sine', 0.06), i * 110)),
   lose: () => [330, 262, 196].forEach((f, i) => setTimeout(() => tone(f, 0.3, 'sawtooth', 0.06), i * 140)),
+  slow: () => { tone(320, 0.25, 'sine', 0.05); setTimeout(() => tone(210, 0.3, 'sine', 0.04), 90); },
+  mult: () => { tone(660, 0.1, 'square', 0.04); setTimeout(() => tone(990, 0.14, 'square', 0.04), 80); },
+  magnet: () => { tone(440, 0.14, 'triangle', 0.05); setTimeout(() => tone(300, 0.18, 'triangle', 0.04), 70); },
+  boss: () => { tone(120, 0.4, 'sawtooth', 0.08); setTimeout(() => tone(90, 0.5, 'sawtooth', 0.07), 160); },
+  ach: () => [784, 988, 1319].forEach((f, i) => setTimeout(() => tone(f, 0.14, 'sine', 0.05), i * 80)),
 };
 
 let paused = false;
@@ -138,7 +158,7 @@ function resize() {
 
 function syncHud() {
   el.score.textContent = String(game.score);
-  el.wave.textContent = Math.min(game.waveIndex + 1, WAVES.length) + ' / ' + WAVES.length;
+  el.wave.textContent = game.endless ? ('\u221e ' + (game.endlessWave + 1)) : game.boss ? 'BOSS' : (Math.min(game.waveIndex + 1, WAVES.length) + ' / ' + WAVES.length);
   el.lives.textContent = game.lives > 0 ? '♥'.repeat(game.lives) : '—';
   if (el.best) el.best.textContent = String(prefs.best);
 }
@@ -155,6 +175,7 @@ function hideOverlay() {
 }
 
 function resetGame() {
+  Math.random = ORIG_RANDOM;
   game.mode = 'playing';
   game.score = 0;
   game.lives = 3;
@@ -170,6 +191,15 @@ function resetGame() {
   game.shake = 0;
   game.freeze = 0;
   game.flash = 0;
+  game.slowTimer = 0;
+  game.multTimer = 0;
+  game.magnetTimer = 0;
+  game.boss = null;
+  game.endless = false;
+  game.endlessWave = 0;
+  game.speedScale = 1;
+  game.daily = false;
+  game.runDamage = 0;
   game.basket.x = W / 2;
   game.basket.target = W / 2;
   syncHud();
@@ -181,6 +211,10 @@ function startWave(index) {
   game.waveElapsed = 0;
   game.spawnClock = 0.2;
   game.mode = 'playing';
+  if (!game.endless && index === WAVES.length - 1) {
+    game.boss = { x: W / 2, y: 96, hp: 16, maxHp: 16, dir: 1, speed: 120, clock: 1.2, fireFlash: 0 };
+    sfx.boss();
+  }
   syncHud();
   hideOverlay();
 }
@@ -188,6 +222,10 @@ function startWave(index) {
 /* --------------------------------------------------------------- spawns */
 
 function pickType(table) {
+  if (game.waveIndex >= 1 && !game.boss && Math.random() < 0.06) {
+    const pool = ['slow', 'mult', 'magnet'];
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
   const roll = Math.random();
   let acc = 0;
   for (const [type, weight] of table) {
@@ -200,13 +238,13 @@ function pickType(table) {
 function spawnItem() {
   const wave = WAVES[game.waveIndex];
   const type = pickType(wave.table);
-  const radius = type === 'core' ? 14 : type === 'gem' ? 12 : type === 'shield' ? 13 : 15;
+  const radius = type === 'core' ? 14 : type === 'gem' ? 12 : type === 'shield' ? 13 : (type === 'slow' || type === 'magnet') ? 13 : type === 'mult' ? 14 : 15;
   const margin = radius + 18;
   game.items.push({
     type,
     x: margin + Math.random() * Math.max(20, W - margin * 2),
     y: -radius - 10,
-    vy: wave.speed + Math.random() * 90,
+    vy: (wave.speed * (game.speedScale || 1)) + Math.random() * 90,
     drift: (Math.random() - 0.5) * 46,
     phase: Math.random() * Math.PI * 2,
     spin: (Math.random() - 0.5) * 3,
@@ -234,6 +272,7 @@ function burst(x, y, color, count, speed) {
 /* --------------------------------------------------------------- damage */
 
 function loseLife() {
+  game.runDamage += 1;
   game.lives -= 1;
   game.combo = 0;
   game.shake = 14;
@@ -243,6 +282,7 @@ function loseLife() {
     sfx.hit();
     return;
   }
+  if (game.daily && game.score > (prefs.dailyBest || 0)) { prefs.dailyBest = game.score; savePrefs(); }
   const record = commitScore(game.score);
   sfx.lose();
   game.mode = 'lost';
@@ -262,6 +302,10 @@ function loseLife() {
 function update(dt) {
   if (game.freeze > 0) { game.freeze = Math.max(0, game.freeze - dt); return; }
   game.time += dt;
+
+  if (game.slowTimer > 0) game.slowTimer = Math.max(0, game.slowTimer - dt);
+  if (game.multTimer > 0) game.multTimer = Math.max(0, game.multTimer - dt);
+  if (game.magnetTimer > 0) game.magnetTimer = Math.max(0, game.magnetTimer - dt);
 
   for (const p of game.parts) {
     p.x += p.vx * dt;
@@ -303,8 +347,11 @@ function update(dt) {
     const it = game.items[i];
     it.phase += dt * 2.2;
     it.angle += it.spin * dt;
-    it.y += it.vy * dt;
+    it.y += it.vy * dt * (game.slowTimer > 0 ? 0.45 : 1);
     it.x += Math.sin(it.phase) * it.drift * dt;
+    if (game.magnetTimer > 0 && (it.type === 'gem' || it.type === 'core')) {
+      it.x += (b.x - it.x) * Math.min(1, dt * 2.6);
+    }
 
     const overlapping = it.y + it.r * 0.55 >= top &&
       it.y - it.r * 0.55 <= top + b.h + 12 &&
@@ -316,12 +363,33 @@ function update(dt) {
         game.combo += 1;
         game.caught = (game.caught || 0) + 1;
         const mult = 1 + Math.min(4, Math.floor(game.combo / 5));
-        game.score += base * mult;
+        const boost = game.multTimer > 0 ? 2 : 1;
+        game.score += base * mult * boost;
+        if (game.boss) game.boss.hp -= 1;
+        if (game.combo >= 10) unlockAch('streak10');
         burst(it.x, top + 6, it.type === 'core' ? '#ffd166' : '#7fd2ff', 12, 190);
         game.floats.push({ x: it.x, y: top - 6, text: '+' + (base * mult) + (mult > 1 ? '  ×' + mult : ''), life: 0.9, max: 0.9, color: it.type === 'core' ? '#ffd166' : '#7fd2ff', vy: -70 });
         game.freeze = 0.05;
         sfx[it.type === 'core' ? 'core' : 'gem']();
         syncHud();
+      } else if (it.type === 'slow') {
+        game.slowTimer = 6;
+        game.score += 20;
+        burst(it.x, top + 6, '#5fd6ff', 16, 210);
+        game.floats.push({ x: it.x, y: top - 6, text: 'SLOW-MO', life: 1.0, max: 1.0, color: '#5fd6ff', vy: -70 });
+        sfx.slow(); syncHud();
+      } else if (it.type === 'mult') {
+        game.multTimer = 8;
+        game.score += 20;
+        burst(it.x, top + 6, '#ff7ad9', 16, 210);
+        game.floats.push({ x: it.x, y: top - 6, text: '×2 SCORE', life: 1.0, max: 1.0, color: '#ff7ad9', vy: -70 });
+        sfx.mult(); syncHud();
+      } else if (it.type === 'magnet') {
+        game.magnetTimer = 6;
+        game.score += 20;
+        burst(it.x, top + 6, '#b78bff', 16, 210);
+        game.floats.push({ x: it.x, y: top - 6, text: 'MAGNET', life: 1.0, max: 1.0, color: '#b78bff', vy: -70 });
+        sfx.magnet(); syncHud();
       } else if (it.type === 'shield') {
         game.score += 15;
         game.shield = 1;
@@ -351,13 +419,67 @@ function update(dt) {
     }
   }
 
+  // Boss encounter (final wave)
+  if (game.boss && game.mode === 'playing') {
+    const bo = game.boss;
+    bo.x += bo.dir * bo.speed * dt;
+    if (bo.x < 120) { bo.x = 120; bo.dir = 1; }
+    if (bo.x > W - 120) { bo.x = W - 120; bo.dir = -1; }
+    if (bo.fireFlash > 0) bo.fireFlash -= dt;
+    bo.clock -= dt;
+    if (bo.clock <= 0) {
+      bo.clock = 1.1;
+      const isBomb = Math.random() < 0.55;
+      game.items.push({
+        type: isBomb ? 'bomb' : 'core',
+        x: bo.x + (Math.random() - 0.5) * 90,
+        y: bo.y + 30,
+        vy: 150 + Math.random() * 60,
+        drift: (Math.random() - 0.5) * 40,
+        phase: 0, spin: 0,
+        r: isBomb ? 15 : 14,
+        angle: 0,
+      });
+      bo.fireFlash = 0.2;
+    }
+    if (bo.hp <= 0) {
+      burst(bo.x, bo.y, '#ffd166', 44, 340);
+      game.score += 500;
+      game.boss = null;
+      const record = commitScore(game.score);
+      game.mode = 'won';
+      sfx.win();
+      unlockAch('first');
+      unlockAch('boss');
+      if (game.runDamage === 0) unlockAch('nodamage');
+      prefs.stars[WAVES.length - 1] = Math.max(prefs.stars[WAVES.length - 1] || 0, game.runDamage === 0 ? 3 : game.lives >= 2 ? 2 : 1);
+      savePrefs();
+      showOverlay(
+        'Sentinel down',
+        ratingHtml(game.score) + 'The sky sentinel is destroyed · score <b>' + game.score + '</b>.<br />' +
+          (record ? 'New personal best!' : 'Personal best <b>' + prefs.best + '</b>.') +
+          '<br />Endless mode is open — keep catching until the field takes you.',
+        'Play again'
+      );
+    }
+  }
+
   // Wave completion
-  if (game.waveElapsed >= wave.length) {
-    if (game.waveIndex >= WAVES.length - 1) {
+  if (!game.boss && game.mode === 'playing' && game.waveElapsed >= wave.length) {
+    if (game.endless) {
+      game.endlessWave += 1;
+      if (game.endlessWave >= 5) unlockAch('endless');
+      game.speedScale = (game.speedScale || 1) + 0.12;
+      if (game.score > (prefs.endlessBest || 0)) { prefs.endlessBest = game.score; savePrefs(); }
+      game.score += 20 * game.endlessWave;
+      startWave((game.waveIndex + 1) % WAVES.length);
+    } else if (game.waveIndex >= WAVES.length - 1) {
       game.score += 120;
       const record = commitScore(game.score);
       game.mode = 'won';
       sfx.win();
+      unlockAch('first');
+      if (game.runDamage === 0) unlockAch('nodamage');
       showOverlay(
         'All waves cleared',
         ratingHtml(game.score) + 'Final score <b>' + game.score + '</b> · lives left <b>' + game.lives + '</b>.<br />' +
@@ -368,6 +490,9 @@ function update(dt) {
     } else {
       const bonus = 60 * (game.waveIndex + 1);
       game.score += bonus;
+      const stars = game.lives >= 3 ? 3 : game.lives === 2 ? 2 : 1;
+      prefs.stars[game.waveIndex] = Math.max(prefs.stars[game.waveIndex] || 0, stars);
+      savePrefs();
       game.mode = 'break';
       sfx.wave();
       showOverlay(
@@ -480,6 +605,22 @@ function drawItem(it) {
     ctx.beginPath();
     ctx.arc(0, 0, it.r * 1.45, 0, Math.PI * 2);
     ctx.stroke();
+  } else if (it.type === 'slow' || it.type === 'mult' || it.type === 'magnet') {
+    const col = it.type === 'slow' ? '#5fd6ff' : it.type === 'mult' ? '#ff7ad9' : '#b78bff';
+    ctx.rotate(it.angle);
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 16;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    for (let k = 0; k < 5; k++) { const a = (k / 5) * Math.PI * 2; ctx.lineTo(Math.cos(a) * it.r, Math.sin(a) * it.r); }
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#0b1220';
+    ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(it.type === 'slow' ? 'S' : it.type === 'mult' ? '×2' : 'M', 0, 1);
   } else if (it.type === 'rock') {
     ctx.rotate(it.angle);
     ctx.fillStyle = '#6f5a45';
@@ -566,11 +707,12 @@ function drawBasket() {
 
 function draw() {
   ctx.save();
-  if (game.shake > 0.2) {
+  if (!prefs.reducedMotion && game.shake > 0.2) {
     ctx.translate((Math.random() - 0.5) * game.shake, (Math.random() - 0.5) * game.shake);
   }
 
   drawBackground();
+  if (game.boss) drawBoss();
   for (const it of game.items) drawItem(it);
   drawBasket();
 
@@ -642,6 +784,8 @@ function draw() {
     ctx.textAlign = 'center';
     ctx.fillText('COMBO ×' + mult, W / 2, 34);
   }
+
+  drawEffectBadges();
 }
 
 /* ----------------------------------------------------------------- loop */
@@ -682,6 +826,7 @@ window.addEventListener('blur', () => game.keys.clear());
 
 el.oBtn.addEventListener('click', () => {
   if (game.mode === 'break') startWave(game.waveIndex + 1);
+  else if (game.mode === 'won') startEndless();
   else resetGame();
 });
 
@@ -779,4 +924,219 @@ window.addEventListener('blur', () => { if (typeof paused !== 'undefined' && !pa
     btn.addEventListener('mouseup', () => fire('keyup'));
     btn.addEventListener('mouseleave', () => fire('keyup'));
   });
+})();
+
+/* ---------------------------------------------------- Tier 2: settings & accessibility */
+(function initSettings() {
+  const panel = document.getElementById('settings');
+  const openBtn = document.getElementById('btn-settings');
+  if (!panel || !openBtn) return;
+  const motion = document.getElementById('opt-motion');
+  const resetBtn = document.getElementById('opt-reset');
+  const closeBtn = document.getElementById('opt-close');
+  const mq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+
+  if (typeof prefs !== 'undefined' && prefs.reducedMotion === undefined) {
+    prefs.reducedMotion = !!(mq && mq.matches);
+    try { savePrefs(); } catch (e) { /* storage blocked */ }
+  }
+  if (motion) motion.checked = !!(typeof prefs !== 'undefined' && prefs.reducedMotion);
+
+  let wasPlaying = false;
+  openBtn.addEventListener('click', () => {
+    wasPlaying = (typeof paused !== 'undefined' && !paused && typeof togglePause === 'function');
+    if (wasPlaying) togglePause();
+    panel.classList.remove('hidden');
+  });
+  if (closeBtn) closeBtn.addEventListener('click', () => {
+    panel.classList.add('hidden');
+    if (wasPlaying && typeof paused !== 'undefined' && paused && typeof togglePause === 'function') togglePause();
+    wasPlaying = false;
+  });
+  if (motion) motion.addEventListener('change', () => {
+    prefs.reducedMotion = motion.checked;
+    try { savePrefs(); } catch (e) { /* storage blocked */ }
+  });
+  if (resetBtn) resetBtn.addEventListener('click', () => {
+    prefs.best = 0;
+    try { savePrefs(); } catch (e) { /* storage blocked */ }
+    const b = document.getElementById('best');
+    if (b) b.textContent = '0';
+    if (typeof syncHud === 'function') { try { syncHud(); } catch (e) { /* noop */ } }
+    resetBtn.textContent = 'Best reset';
+    setTimeout(() => { resetBtn.textContent = 'Reset best score'; }, 1200);
+  });
+})();
+
+/* ---------------------------------------------------- Tier 3: systems */
+const ORIG_RANDOM = Math.random;
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function drawBoss() {
+  const bo = game.boss;
+  if (!bo) return;
+  const pulse = 1 + Math.sin(game.time * 5) * 0.03;
+  ctx.save();
+  ctx.translate(bo.x, bo.y);
+  ctx.shadowColor = 'rgba(255, 80, 90, 0.75)';
+  ctx.shadowBlur = 26;
+  const g = ctx.createRadialGradient(0, -10, 8, 0, 0, 64);
+  g.addColorStop(0, '#ff9a6a');
+  g.addColorStop(0.55, '#c0343f');
+  g.addColorStop(1, '#5a1420');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; const r = (i % 2 ? 40 : 56) * pulse; ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+  ctx.closePath();
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = bo.fireFlash > 0 ? '#fff2b0' : '#2a0a10';
+  ctx.beginPath();
+  ctx.arc(-16, -4, 7, 0, Math.PI * 2);
+  ctx.arc(16, -4, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffd166';
+  ctx.beginPath();
+  ctx.arc(-16, -4, 3, 0, Math.PI * 2);
+  ctx.arc(16, -4, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  const w = 160, h = 8, x = bo.x - w / 2, y = bo.y - 70;
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#ff5b6b';
+  ctx.fillRect(x, y, w * Math.max(0, bo.hp / bo.maxHp), h);
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+  ctx.strokeRect(x, y, w, h);
+}
+
+function drawEffectBadges() {
+  const items = [];
+  if (game.slowTimer > 0) items.push(['SLOW ' + Math.ceil(game.slowTimer), '#5fd6ff']);
+  if (game.multTimer > 0) items.push(['×2 ' + Math.ceil(game.multTimer), '#ff7ad9']);
+  if (game.magnetTimer > 0) items.push(['MAGNET ' + Math.ceil(game.magnetTimer), '#b78bff']);
+  let y = H - 140;
+  ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  for (const pair of items) {
+    ctx.fillStyle = pair[1];
+    ctx.fillRect(16, y - 11, 4, 14);
+    ctx.fillText(pair[0], 26, y);
+    y -= 20;
+  }
+}
+
+function startEndless() {
+  resetGame();
+  game.endless = true;
+  game.speedScale = 1.1;
+  startWave(0);
+}
+
+function startDaily() {
+  const now = new Date();
+  const seed = Number('' + now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0'));
+  resetGame();
+  game.daily = true;
+  game.dailySeed = seed;
+  Math.random = mulberry32(seed >>> 0);
+  startWave(0);
+}
+
+const ACH = [
+  { id: 'first', name: 'First Light', desc: 'Clear a full run.' },
+  { id: 'streak10', name: 'Combo Master', desc: 'Catch 10 pieces in a row.' },
+  { id: 'nodamage', name: 'Flawless Sky', desc: 'Finish without losing a life.' },
+  { id: 'boss', name: 'Sentinel Slayer', desc: 'Defeat the sky sentinel.' },
+  { id: 'endless', name: 'Endless Soul', desc: 'Reach endless wave 5.' },
+];
+
+function unlockAch(id) {
+  if (!prefs.ach) prefs.ach = {};
+  if (prefs.ach[id]) return;
+  prefs.ach[id] = true;
+  savePrefs();
+  try { sfx.ach(); } catch (e) { /* audio unavailable */ }
+}
+
+(function initMeta() {
+  const panel = document.getElementById('meta');
+  const body = document.getElementById('meta-body');
+  const title = document.getElementById('meta-title');
+  const closeBtn = document.getElementById('meta-close');
+  const bLevels = document.getElementById('btn-levels');
+  const bProfile = document.getElementById('btn-profile');
+  const bDaily = document.getElementById('btn-daily');
+  if (!panel || !body) return;
+
+  function unpause() {
+    if (typeof paused !== 'undefined' && paused) paused = false;
+    if (typeof paintControls === 'function') paintControls();
+  }
+  function open(kind) {
+    if (typeof paused !== 'undefined' && !paused && typeof togglePause === 'function') togglePause();
+    panel.classList.remove('hidden');
+    render(kind);
+  }
+
+  function render(kind) {
+    if (kind === 'levels') {
+      title.textContent = 'Levels';
+      let html = '<p class="settings-note">Clear a wave with 2+ stars to unlock the next one.</p><div class="level-grid">';
+      for (let i = 0; i < WAVES.length; i++) {
+        const stars = prefs.stars[i] || 0;
+        const unlocked = i === 0 || (prefs.stars[i - 1] || 0) >= 2;
+        const boss = i === WAVES.length - 1;
+        html += '<button class="level-btn' + (unlocked ? '' : ' locked') + '" data-level="' + i + '"' + (unlocked ? '' : ' disabled') + '>' +
+          '<span class="level-name">' + (boss ? '\u2605 BOSS' : 'Wave ' + (i + 1)) + '</span>' +
+          '<span class="level-stars">' + '\u2605'.repeat(stars) + '\u2606'.repeat(3 - stars) + '</span>' +
+          '</button>';
+      }
+      html += '</div>';
+      body.innerHTML = html;
+      body.querySelectorAll('.level-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const i = Number(btn.dataset.level);
+          resetGame();
+          startWave(i);
+          panel.classList.add('hidden');
+          unpause();
+        });
+      });
+    } else if (kind === 'profile') {
+      title.textContent = 'Profile';
+      let html = '<p class="settings-note">Best <b>' + (prefs.best || 0) + '</b> \u00b7 Endless best <b>' + (prefs.endlessBest || 0) + '</b> \u00b7 Daily best <b>' + (prefs.dailyBest || 0) + '</b></p><div class="ach-list">';
+      for (const a of ACH) {
+        const got = !!(prefs.ach && prefs.ach[a.id]);
+        html += '<div class="ach' + (got ? ' got' : '') + '"><span class="ach-mark">' + (got ? '\u2713' : '\u25cb') + '</span><span><b>' + a.name + '</b><br /><span class="ach-desc">' + a.desc + '</span></span></div>';
+      }
+      html += '</div>';
+      body.innerHTML = html;
+    } else {
+      title.textContent = 'Daily challenge';
+      body.innerHTML = '<p class="settings-note">Everyone plays the same seeded field each day. Daily best: <b>' + (prefs.dailyBest || 0) + '</b></p>' +
+        '<button class="settings-btn" id="meta-daily-go" type="button">Play today\u2019s challenge</button>' +
+        '<button class="settings-btn" id="meta-share" type="button">Copy my daily score</button>';
+      const go = document.getElementById('meta-daily-go');
+      if (go) go.addEventListener('click', function () { panel.classList.add('hidden'); unpause(); startDaily(); });
+      const share = document.getElementById('meta-share');
+      if (share) share.addEventListener('click', function () {
+        const text = 'Sky Catcher daily ' + new Date().toDateString() + ': ' + (prefs.dailyBest || 0) + ' pts. Can you beat it?';
+        try { navigator.clipboard.writeText(text); share.textContent = 'Copied!'; } catch (e) { share.textContent = text; }
+      });
+    }
+  }
+
+  if (bLevels) bLevels.addEventListener('click', function () { open('levels'); });
+  if (bProfile) bProfile.addEventListener('click', function () { open('profile'); });
+  if (bDaily) bDaily.addEventListener('click', function () { open('daily'); });
+  if (closeBtn) closeBtn.addEventListener('click', function () { panel.classList.add('hidden'); unpause(); });
 })();

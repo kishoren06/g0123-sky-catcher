@@ -39,9 +39,11 @@ const game = {
   spawnClock: 0,
   items: [],
   parts: [],
+  floats: [],
   stars: [],
   shake: 0,
   flash: 0,
+  freeze: 0,
   basket: { x: W / 2, target: W / 2, w: 116, h: 30 },
   keys: new Set(),
   pointer: null,
@@ -164,7 +166,9 @@ function resetGame() {
   game.spawnClock = 0;
   game.items.length = 0;
   game.parts.length = 0;
+  game.floats.length = 0;
   game.shake = 0;
+  game.freeze = 0;
   game.flash = 0;
   game.basket.x = W / 2;
   game.basket.target = W / 2;
@@ -256,6 +260,7 @@ function loseLife() {
 /* --------------------------------------------------------------- update */
 
 function update(dt) {
+  if (game.freeze > 0) { game.freeze = Math.max(0, game.freeze - dt); return; }
   game.time += dt;
 
   for (const p of game.parts) {
@@ -265,6 +270,8 @@ function update(dt) {
     p.life -= dt;
   }
   game.parts = game.parts.filter((p) => p.life > 0);
+  for (const f of game.floats) { f.y += f.vy * dt; f.vy += 40 * dt; f.life -= dt; }
+  game.floats = game.floats.filter((f) => f.life > 0);
   game.shake = Math.max(0, game.shake - dt * 40);
   game.flash = Math.max(0, game.flash - dt * 1.6);
 
@@ -311,12 +318,15 @@ function update(dt) {
         const mult = 1 + Math.min(4, Math.floor(game.combo / 5));
         game.score += base * mult;
         burst(it.x, top + 6, it.type === 'core' ? '#ffd166' : '#7fd2ff', 12, 190);
+        game.floats.push({ x: it.x, y: top - 6, text: '+' + (base * mult) + (mult > 1 ? '  ×' + mult : ''), life: 0.9, max: 0.9, color: it.type === 'core' ? '#ffd166' : '#7fd2ff', vy: -70 });
+        game.freeze = 0.05;
         sfx[it.type === 'core' ? 'core' : 'gem']();
         syncHud();
       } else if (it.type === 'shield') {
         game.score += 15;
         game.shield = 1;
         burst(it.x, top + 6, '#9ef7d2', 16, 210);
+        game.floats.push({ x: it.x, y: top - 6, text: '+15', life: 0.9, max: 0.9, color: '#9ef7d2', vy: -70 });
         sfx.shield();
         syncHud();
       } else if (game.shield > 0) {
@@ -328,6 +338,7 @@ function update(dt) {
         syncHud();
       } else {
         burst(it.x, top + 6, '#ff6b6b', 18, 250);
+        game.freeze = 0.12;
         loseLife();
       }
       game.items.splice(i, 1);
@@ -573,6 +584,17 @@ function draw() {
   }
   ctx.globalAlpha = 1;
 
+  // Floating score popups
+  for (const f of game.floats) {
+    const a = Math.max(0, f.life / f.max);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = f.color;
+    ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(f.text, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+
   ctx.restore();
 
   // Damage flash
@@ -728,3 +750,33 @@ window.addEventListener('keydown', (e) => {
 });
 
 paintControls();
+
+/* ---------------------------------------------------- Tier 1: pause on blur */
+document.addEventListener('visibilitychange', () => { if (document.hidden && typeof paused !== 'undefined' && !paused && typeof togglePause === 'function') togglePause(); });
+window.addEventListener('blur', () => { if (typeof paused !== 'undefined' && !paused && typeof togglePause === 'function') togglePause(); });
+
+/* ---------------------------------------------------- Tier 1: touch controls wiring */
+(function wireTouchControls() {
+  const buttons = document.querySelectorAll('.touch-controls button[data-code]');
+  if (!buttons.length) return;
+  buttons.forEach((btn) => {
+    const code = btn.getAttribute('data-code');
+    const key = code === 'Space' ? ' ' : code.replace('Digit', '');
+    const fire = (type) => {
+      const ev = new KeyboardEvent(type, { code, key, bubbles: true });
+      window.dispatchEvent(ev);
+      if (type === 'keydown' && ['Space'].includes(code)) {
+        // also click primary overlay button if present
+        const ob = document.getElementById('overlay-btn');
+        if (ob && !ob.disabled) ob.click();
+      }
+    };
+    btn.addEventListener('touchstart', (e) => { e.preventDefault(); fire('keydown'); btn.classList.add('is-on'); }, { passive: false });
+    btn.addEventListener('touchend', (e) => { e.preventDefault(); fire('keyup'); btn.classList.remove('is-on'); }, { passive: false });
+    btn.addEventListener('touchcancel', () => { fire('keyup'); btn.classList.remove('is-on'); });
+    // mouse fallback for testing
+    btn.addEventListener('mousedown', (e) => { e.preventDefault(); fire('keydown'); });
+    btn.addEventListener('mouseup', () => fire('keyup'));
+    btn.addEventListener('mouseleave', () => fire('keyup'));
+  });
+})();
